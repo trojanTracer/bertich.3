@@ -22,7 +22,7 @@ using namespace std;
 void help();
 int* createSharedMemory();
 double incrementClock(int&, int&, int);
-void checkIfUserHasTerminated(int&);
+void updatePCB(long, int&);
 void launchUser(double, int, int);
 void fillPCB(pid_t, int, int, int, int);
 void printPCB();
@@ -46,6 +46,7 @@ struct PCB {
  * Define a message buffer for OSS
  */
 #define PERMS 0644
+
 typedef struct msgbuffer {
     long mtype;
     int intData;
@@ -63,6 +64,7 @@ int* CLOCK = nullptr;
 int totalRunTimeSeconds, totalRunTimeNano;
 string filename;
 int msqid;
+FILE* outputFile;
 
 
 int main(int argc, char* argv[]) {
@@ -154,31 +156,35 @@ int main(int argc, char* argv[]) {
 
 
     /*
-     * Get a chunk of shared memory and initialize the clock
+     * Get a chunk of shared memory, initialize the clock, and open the file
      */
     CLOCK = createSharedMemory();
     int* sec = &CLOCK[0];
     int* nano = &CLOCK[1];
     *sec = *nano = 0;
+    outputFile = fopen(filename.c_str(), "w");
 
 
     /*
      * Set-up the message queue for OSS
      */
+    msgbuffer buf;
+    msgbuffer rcvbuf;
     key_t key;
     system("touch msgq.txt");
+
     // Get a key for our message queue
     if ((key = ftok("msgq.txt", 1)) == -1) {
         cout << "Parent:... Error in ftok" << endl;
-        exit(1);
+        signal(SIGTERM, handler);
     }
 
     // Create our message queue
     if ((msqid = msgget(key, PERMS | IPC_CREAT)) == -1) {
         cout << "Parent:... Error in msgget" << endl;
-        exit(1);
+        signal(SIGTERM, handler);
     }
-    cout << "Message queue created" << endl;
+    cout << "Message queue created" << endl << endl;
 
 
     /*
@@ -186,6 +192,7 @@ int main(int argc, char* argv[]) {
      */
     int count = 0; //Current number of processes running
     int total = 0; //Total number of processes that have launched
+    int index = 0; //Holds the PCB index of a user process
 
     //Launch the first user and fill PCB
     launchUser(lifeTime, *sec, *nano);
@@ -216,9 +223,45 @@ int main(int argc, char* argv[]) {
      */
     //Calculate next time to print process table
     double printProcessTable = currentTime + 0.5;
+    int id;
 
     while (total < proc || count > 0) {
+        //Increment the clock
         currentTime = incrementClock(*sec, *nano, count);
+
+        //Calculate the next child to send a message to
+        id = processTable[index].pid;
+        do {
+            index++;
+            if (index == 19)
+                index = 0;
+            if (processTable[index].occupied)
+                break;
+        }
+        while (true);
+
+        //Send message to child
+        buf.mtype = id;
+        buf.intData = 1;
+        if (msgsnd(msqid, &buf, sizeof(msgbuffer) - sizeof(long), 0) == -1) {
+            cout << "OSS failed to send message to user " << id << "!" << endl;
+            signal(SIGTERM, handler);
+        }
+        fprintf(outputFile, "OSS sent a message to child %d\n", id);
+
+        //Receive message from child
+        if (msgrcv(msqid, &rcvbuf, sizeof(msgbuffer), getpid(), 0) == -1) {
+            cout << "OSS failed to receive message from user " << id << "!" << endl;
+            signal(SIGTERM, handler);
+        }
+        fprintf(outputFile, "OSS received a message from user %d\n", id);
+
+        if (rcvbuf.intData == 0) {
+            fprintf(outputFile, "User %d has decided to terminate\n", id);
+            wait(nullptr);
+            updatePCB(id, count);
+        }
+
 
         //Output process table every half second of simulated time
         if (currentTime >= printProcessTable) {
@@ -232,8 +275,6 @@ int main(int argc, char* argv[]) {
             //Update next time interval
             printProcessTable = currentTime + 0.5;
         }
-
-        checkIfUserHasTerminated(count);
 
         //Launch a new user abiding by the rules
         if (count < simul && total < proc && currentTime >= nextLaunchTime) {
@@ -258,14 +299,14 @@ int main(int argc, char* argv[]) {
     if (flag)
         cout << "Process table is not empty" << endl;
 
-    cout << "OSS PID: " << getpid() << " Terminating" << endl;
+    cout << "OSS Terminating... \tPID: " << getpid() << "\tPPID: " << getppid() << endl;
     cout << total << " user(s) were launched and terminated" << endl;
-    cout << "User(s) ran for a combined total time of " << total * lifeTime << " seconds" << endl;
 
 
     /*
      *  End of program
      */
+    fclose(outputFile);
     shmdt(CLOCK);
     CLOCK = nullptr;
     shmctl(shm_id, IPC_RMID, nullptr);
@@ -282,14 +323,16 @@ int main(int argc, char* argv[]) {
  */
 void printPCB() {
     len += snprintf(buffer + len, sizeof(buffer) - len,
-                "-----Process Table-----\n%-8s %-10s %-8s %-12s  %-12s   %-18s   %-12s\n",
-                "Entry", "Occupied", "PID", "StartS(est.)", "StartN(est.)","EndingTimeS(est.)", "EndingTimeN(est.)");
+                    "-----Process Table-----\n%-8s %-10s %-8s %-12s  %-12s   %-18s   %-12s\n",
+                    "Entry", "Occupied", "PID", "StartS(est.)", "StartN(est.)", "EndingTimeS(est.)",
+                    "EndingTimeN(est.)");
     for (int i = 0; i < 20; i++) {
         if (processTable[i].occupied) {
             len += snprintf(buffer + len, sizeof(buffer) - len,
-                "%-8d %-10d %-8d %-12d  %-12d   %-18d   %-12d\n",
-                i, processTable[i].occupied, processTable[i].pid, processTable[i].startSeconds,
-                processTable[i].startNano, processTable[i].endingTimeSecond, processTable[i].endingTimeNano);
+                            "%-8d %-10d %-8d %-12d  %-12d   %-18d   %-12d\n",
+                            i, processTable[i].occupied, processTable[i].pid, processTable[i].startSeconds,
+                            processTable[i].startNano, processTable[i].endingTimeSecond,
+                            processTable[i].endingTimeNano);
         }
     }
     len += snprintf(buffer + len, sizeof(buffer) - len, "\n");
@@ -390,25 +433,22 @@ double incrementClock(int& seconds, int& nanoseconds, int children) {
 /*
  *  Function to check when a user process has terminated
  */
-void checkIfUserHasTerminated(int& count) {
-    int status, index = 0;
+void updatePCB(long id, int& count) {
+    int index = 0;
 
-    int pid = waitpid(-1, &status, WNOHANG);
-    if (pid > 0) {
-        //Find the index of the PID entry in the process table
-        while (processTable[index].pid != pid)
-            index++;
+    //Find the index of the PID entry in the process table
+    while (processTable[index].pid != id)
+        index++;
 
-        //Clear/free the PCB slot
-        processTable[index].occupied = false;
-        processTable[index].pid = 0;
-        processTable[index].startSeconds = 0;
-        processTable[index].startNano = 0;
-        processTable[index].endingTimeSecond = 0;
-        processTable[index].endingTimeNano = 0;
+    //Clear/free the PCB slot
+    processTable[index].occupied = false;
+    processTable[index].pid = 0;
+    processTable[index].startSeconds = 0;
+    processTable[index].startNano = 0;
+    processTable[index].endingTimeSecond = 0;
+    processTable[index].endingTimeNano = 0;
 
-        count--;
-    }
+    count--;
 }
 
 
@@ -459,6 +499,9 @@ void handler(int sig) {
     //Get rid of message queue
     if (msgctl(msqid, IPC_RMID, NULL) == -1)
         cout << "msgctl to get rid of queue in parent failed" << endl;
+
+    //Close the log file
+    fclose(outputFile);
 
     exit(1);
 }

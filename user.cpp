@@ -24,6 +24,7 @@ int* attachSharedMemory();
  * Define a message buffer for user
  */
 #define PERMS 0644
+
 typedef struct msgbuffer {
     long mtype;
     int intData;
@@ -39,7 +40,8 @@ int len;
 
 int main(int argc, char* argv[]) {
     msgbuffer buf;
-    buf.mtype = 1;
+    msgbuffer rvcbuf;
+    buf.mtype = getppid();
     int msqid = 0;
     key_t key;
 
@@ -51,16 +53,16 @@ int main(int argc, char* argv[]) {
 
     //Get a key for our message queue
     if ((key = ftok("msgq.txt", 1)) == -1) {
-        cout << "Child:... Error in ftok" << endl;
+        cout << "User:... Error in ftok" << endl;
         exit(1);
     }
 
     //Create our message queue
     if ((msqid = msgget(key, PERMS)) == -1) {
-        cout << "Child:... Error in msgget" << endl;
+        cout << "User:... Error in msgget" << endl;
         exit(1);
     }
-    cout << "Child " << getpid() << " has access to the queue" << endl;
+    cout << "User " << getpid() << " has access to the queue" << endl << endl;
 
     //Parse the arguments passed to the user
     int seconds = stoi(argv[1]);
@@ -107,28 +109,46 @@ int main(int argc, char* argv[]) {
 
 
     /*
-     *  Loop to check if termination time has elapsed on system clock
+     *  Worker loop to send and receive messages until its termination time is reached
      */
-    int elapsedSeconds = 0;
-    double previousTime = *sec + *nano / 1e9;
     double currentTime = *sec + *nano / 1e9;
+    int messagesSent = 0;
 
-     while (currentTime < terminationTime) {
-         currentTime = *sec + *nano / 1e9;
-        if (*sec + *nano / 1e9 - previousTime >= 1) {
-            previousTime = *sec + *nano / 1e9;
-            elapsedSeconds++;
-
-            len = snprintf(buffer, sizeof(buffer),
-                           "User...\tPID: %d\tPPID: %d\n"
-                           "SysClockSecs: %d\t SysClockNano: %03d,%03d,%03d\n"
-                           "TermTimeSecs: %d\t TermTimeNano: %03d,%03d,%03d\n"
-                           "--%d second(s) have passed since starting\n\n",
-                           getpid(), getppid(), *sec, *nano / 1000000, *nano / 1000 % 1000, *nano % 1000,
-                           terminationSecs, terminationNano / 1000000, terminationNano / 1000 % 1000,
-                           terminationNano % 1000, elapsedSeconds);
-            write(STDOUT_FILENO, buffer, len);
+    while (true) {
+        //Receive message from OSS
+        if (msgrcv(msqid, &rvcbuf, sizeof(msgbuffer), getpid(), 0) == -1) {
+            cout << "User " << getpid() << " failed to receive message from OSS!" << endl;
+            exit(1);
         }
+
+        cout << "User " << getpid() << " received a message from OSS!" << endl << endl;
+
+        //Check the clock
+        currentTime = *sec + *nano / 1e9;
+
+        //Determine if it is time to terminate
+        if (currentTime > terminationTime)
+            break;
+
+        //Send message back to oss
+        buf.mtype = getppid();
+        buf.intData = 1;
+        if (msgsnd(msqid, &buf, sizeof(msgbuffer) - sizeof(long), 0) == -1) {
+            cout << "User " << getpid() << " failed to send message to OSS!" << endl;
+            exit(1);
+        }
+        messagesSent++;
+
+        //Print out message statement
+        len = snprintf(buffer, sizeof(buffer),
+                       "User...\tPID: %d\tPPID: %d\n"
+                       "SysClockSecs: %d\t SysClockNano: %03d,%03d,%03d\n"
+                       "TermTimeSecs: %d\t TermTimeNano: %03d,%03d,%03d\n"
+                       "--%d message(s) sent since starting\n\n",
+                       getpid(), getppid(), *sec, *nano / 1000000, *nano / 1000 % 1000, *nano % 1000,
+                       terminationSecs, terminationNano / 1000000, terminationNano / 1000 % 1000,
+                       terminationNano % 1000, messagesSent);
+        write(STDOUT_FILENO, buffer, len);
     }
 
 
@@ -143,6 +163,18 @@ int main(int argc, char* argv[]) {
                    getpid(), getppid(), *sec, *nano / 1000000, *nano / 1000 % 1000, *nano % 1000,
                    terminationSecs, terminationNano / 1000000, terminationNano / 1000 % 1000, terminationNano % 1000);
     write(STDOUT_FILENO, buffer, len);
+
+
+    /*
+     *  Send final termination message to OSS
+     */
+    cout << "User " << getpid() << " sent final message to OSS!" << endl << endl;
+
+    buf.intData = 0;
+    if (msgsnd(msqid, &buf, sizeof(msgbuffer) - sizeof(long), 0) == -1) {
+        cout << "User " << getpid() << " failed to send message to OSS!" << endl;
+        exit(1);
+    }
 
 
     /*
@@ -161,19 +193,19 @@ int* attachSharedMemory() {
 
     int shm_key = ftok("oss.cpp", 0);
     if (shm_key == -1) {
-        cout << "Child:... Error in ftok" << endl;
+        cout << "User:... Error in ftok" << endl;
         exit(1);
     }
 
     int shm_id = shmget(shm_key, BUFF_SZ, 0700);
     if (shm_id == -1) {
-        cout << "Child:... Error in shmget" << endl;
+        cout << "User:... Error in shmget" << endl;
         exit(1);
     }
 
     int* clock = (int*)shmat(shm_id, nullptr, 0);
     if (clock == nullptr) {
-        cout << "Child:... Error in shmat" << endl;
+        cout << "User:... Error in shmat" << endl;
         exit(1);
     }
 
