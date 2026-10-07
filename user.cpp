@@ -11,6 +11,7 @@
 #include <sys/shm.h>
 #include <cstdio>
 #include <sys/msg.h>
+#include <random>
 using namespace std;
 
 
@@ -18,6 +19,7 @@ using namespace std;
  *  Function Prototypes
  */
 int* attachSharedMemory();
+void determineEndingTime(int&, int&);
 
 
 /*
@@ -44,6 +46,7 @@ int main(int argc, char* argv[]) {
     buf.mtype = getppid();
     int msqid = 0;
     key_t key;
+    srand(time(NULL));
 
     //Immediately return if not called with 3 arguments
     if (argc != 3) {
@@ -62,7 +65,9 @@ int main(int argc, char* argv[]) {
         cout << "User:... Error in msgget" << endl;
         exit(1);
     }
-    cout << "User " << getpid() << " has access to the queue" << endl << endl;
+    len = snprintf(buffer, sizeof(buffer),
+                   "User %d has access to the queue\n\n", getpid());
+    write(STDOUT_FILENO, buffer, len);
 
     //Parse the arguments passed to the user
     int seconds = stoi(argv[1]);
@@ -77,6 +82,9 @@ int main(int argc, char* argv[]) {
                    "Called with Interval:\t%d seconds\t%d nanoseconds\n\n",
                    getpid(), getppid(), seconds, nanoseconds);
     write(STDOUT_FILENO, buffer, len);
+
+    //Determine the new ending time
+    determineEndingTime(seconds, nanoseconds);
 
 
     /*
@@ -113,6 +121,7 @@ int main(int argc, char* argv[]) {
      */
     double currentTime = *sec + *nano / 1e9;
     int messagesSent = 0;
+    int messagesRcv = 0;
 
     while (true) {
         //Receive message from OSS
@@ -120,6 +129,7 @@ int main(int argc, char* argv[]) {
             cout << "User " << getpid() << " failed to receive message from OSS!" << endl;
             exit(1);
         }
+        messagesRcv++;
 
         cout << "User " << getpid() << " received a message from OSS!" << endl << endl;
 
@@ -159,17 +169,16 @@ int main(int argc, char* argv[]) {
                    "User...\tPID: %d\tPPID: %d\n"
                    "SysClockSecs: %d\t SysClockNano: %03d,%03d,%03d\n"
                    "TermTimeSecs: %d\t TermTimeNano: %03d,%03d,%03d\n"
-                   "--Terminating\n\n",
+                   "--Terminating after sending message back to OSS after %d received messages\n\n",
                    getpid(), getppid(), *sec, *nano / 1000000, *nano / 1000 % 1000, *nano % 1000,
-                   terminationSecs, terminationNano / 1000000, terminationNano / 1000 % 1000, terminationNano % 1000);
+                   terminationSecs, terminationNano / 1000000, terminationNano / 1000 % 1000, terminationNano % 1000,
+                   messagesRcv);
     write(STDOUT_FILENO, buffer, len);
 
 
     /*
      *  Send final termination message to OSS
      */
-    cout << "User " << getpid() << " sent final message to OSS!" << endl << endl;
-
     buf.intData = 0;
     if (msgsnd(msqid, &buf, sizeof(msgbuffer) - sizeof(long), 0) == -1) {
         cout << "User " << getpid() << " failed to send message to OSS!" << endl;
@@ -210,4 +219,23 @@ int* attachSharedMemory() {
     }
 
     return clock;
+}
+
+
+/*
+ * A function to randomly determine the ending time of a user
+ */
+void determineEndingTime(int &s, int &ns) {
+    //Get new random seconds
+    s = 1 + rand() % s;
+
+    //Get new random nanoseconds
+    if (ns != 0)
+        ns = 1 + rand() % ns;
+    else
+        ns = 0 + rand() % 999999999;
+
+    len = snprintf(buffer, sizeof(buffer),
+                   "User %d is now ending at %d second(s) and %d nanoseconds\n\n", getpid(), s, ns);
+    write(STDOUT_FILENO, buffer, len);
 }

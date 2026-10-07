@@ -22,10 +22,10 @@ using namespace std;
 void help();
 int* createSharedMemory();
 double incrementClock(int&, int&, int);
-void updatePCB(long, int&);
+void updateTable(long, int&);
 void launchUser(double, int, int);
-void fillPCB(pid_t, int, int, int, int);
-void printPCB();
+void fillTable(pid_t, int, int, int, int);
+void printTable(int, int, int);
 void handler(int);
 
 
@@ -39,6 +39,7 @@ struct PCB {
     int startNano;
     int endingTimeSecond;
     int endingTimeNano;
+    int messagesSent;
 };
 
 
@@ -196,6 +197,7 @@ int main(int argc, char* argv[]) {
 
     //Launch the first user and fill PCB
     launchUser(lifeTime, *sec, *nano);
+    printTable(getpid(), *sec, *nano);
     count++;
     total++;
 
@@ -209,6 +211,7 @@ int main(int argc, char* argv[]) {
 
         if (currentTime >= nextLaunchTime) {
             launchUser(lifeTime, *sec, *nano);
+            printTable(getpid(), *sec, *nano);
             count++;
             total++;
 
@@ -223,14 +226,28 @@ int main(int argc, char* argv[]) {
      */
     //Calculate next time to print process table
     double printProcessTable = currentTime + 0.5;
-    int id;
+    int id;          //Hold the process id of next user to send message to
+    int TOTALMSG = 0;//Hold the total amount of messages sent
 
     while (total < proc || count > 0) {
         //Increment the clock
         currentTime = incrementClock(*sec, *nano, count);
 
-        //Calculate the next child to send a message to
+        //Send message to user
         id = processTable[index].pid;
+        buf.mtype = id;
+        buf.intData = 1;
+        if (msgsnd(msqid, &buf, sizeof(msgbuffer) - sizeof(long), 0) == -1) {
+            cout << "OSS failed to send message to user " << id << "!" << endl;
+            signal(SIGTERM, handler);
+        }
+        fprintf(outputFile, "OSS sent a message to user %d\n", id);
+        len = snprintf(buffer, sizeof(buffer),"OSS sent a message to user %d\n", id);
+        write(STDOUT_FILENO, buffer, len);
+        processTable[index].messagesSent++;
+        TOTALMSG++;
+
+        //Calculate the index of the next user to send a message to
         do {
             index++;
             if (index == 19)
@@ -240,37 +257,25 @@ int main(int argc, char* argv[]) {
         }
         while (true);
 
-        //Send message to child
-        buf.mtype = id;
-        buf.intData = 1;
-        if (msgsnd(msqid, &buf, sizeof(msgbuffer) - sizeof(long), 0) == -1) {
-            cout << "OSS failed to send message to user " << id << "!" << endl;
-            signal(SIGTERM, handler);
-        }
-        fprintf(outputFile, "OSS sent a message to child %d\n", id);
-
-        //Receive message from child
+        //Receive message from user
         if (msgrcv(msqid, &rcvbuf, sizeof(msgbuffer), getpid(), 0) == -1) {
             cout << "OSS failed to receive message from user " << id << "!" << endl;
             signal(SIGTERM, handler);
         }
         fprintf(outputFile, "OSS received a message from user %d\n", id);
+        len = snprintf(buffer, sizeof(buffer),"OSS received a message from user %d\n", id);
+        write(STDOUT_FILENO, buffer, len);
 
         if (rcvbuf.intData == 0) {
             fprintf(outputFile, "User %d has decided to terminate\n", id);
             wait(nullptr);
-            updatePCB(id, count);
+            updateTable(id, count);
         }
 
 
         //Output process table every half second of simulated time
         if (currentTime >= printProcessTable) {
-            len = snprintf(buffer, sizeof(buffer),
-                           "OSS PID: %d\t"
-                           "SysClockSecs: %d\t"
-                           "SysClockNano: %03d,%03d,%03d\n",
-                           getpid(), *sec, *nano / 1000000, *nano / 1000 % 1000, *nano % 1000);
-            printPCB();
+            printTable(getpid(), *sec, *nano);
 
             //Update next time interval
             printProcessTable = currentTime + 0.5;
@@ -299,8 +304,9 @@ int main(int argc, char* argv[]) {
     if (flag)
         cout << "Process table is not empty" << endl;
 
-    cout << "OSS Terminating... \tPID: " << getpid() << "\tPPID: " << getppid() << endl;
+    cout << "\nOSS Terminating... \tPID: " << getpid() << "\tPPID: " << getppid() << endl;
     cout << total << " user(s) were launched and terminated" << endl;
+    cout << "OSS sent a total of " << TOTALMSG << " messages" << endl;
 
 
     /*
@@ -321,18 +327,24 @@ int main(int argc, char* argv[]) {
 /*
  *  Function to print the entirety of the process table
  */
-void printPCB() {
+void printTable(int pid, int s, int ns) {
+    len = snprintf(buffer, sizeof(buffer),
+                           "OSS PID: %d\t"
+                           "SysClockSecs: %d\t"
+                           "SysClockNano: %03d,%03d,%03d\n",
+                           pid, s, ns / 1000000, ns / 1000 % 1000, ns % 1000);
+
     len += snprintf(buffer + len, sizeof(buffer) - len,
-                    "-----Process Table-----\n%-8s %-10s %-8s %-12s  %-12s   %-18s   %-12s\n",
+                    "-----Process Table-----\n%-8s %-10s %-8s %-12s  %-12s   %-18s   %-12s   %s\n",
                     "Entry", "Occupied", "PID", "StartS(est.)", "StartN(est.)", "EndingTimeS(est.)",
-                    "EndingTimeN(est.)");
+                    "EndingTimeN(est.)","MessagesSent(est)");
     for (int i = 0; i < 20; i++) {
         if (processTable[i].occupied) {
             len += snprintf(buffer + len, sizeof(buffer) - len,
-                            "%-8d %-10d %-8d %-12d  %-12d   %-18d   %-12d\n",
+                            "%-8d %-10d %-8d %-12d  %-12d   %-18d   %-12d %8d\n",
                             i, processTable[i].occupied, processTable[i].pid, processTable[i].startSeconds,
                             processTable[i].startNano, processTable[i].endingTimeSecond,
-                            processTable[i].endingTimeNano);
+                            processTable[i].endingTimeNano, processTable[i].messagesSent);
         }
     }
     len += snprintf(buffer + len, sizeof(buffer) - len, "\n");
@@ -343,13 +355,13 @@ void printPCB() {
 /*
  *  Function to fill the Process Control Block table
  */
-void fillPCB(pid_t ID, int startS, int startN, int endS, int endN) {
-    //Find the first available PCB slot
+void fillTable(pid_t ID, int startS, int startN, int endS, int endN) {
+    //Find the first available process table slot
     int index = 0;
     while (processTable[index].occupied == true)
         index++;
 
-    //Put information into first available PCB slot
+    //Put information into first available process table slot
     processTable[index].occupied = true;
     processTable[index].pid = ID;
     processTable[index].startSeconds = startS;
@@ -357,6 +369,8 @@ void fillPCB(pid_t ID, int startS, int startN, int endS, int endN) {
 
     processTable[index].endingTimeSecond = endS + startS;
     processTable[index].endingTimeNano = endN + startN;
+
+    processTable[index].messagesSent = 0;
 
     if (processTable[index].endingTimeNano >= 1e9) {
         processTable[index].endingTimeNano -= 1e9;
@@ -412,13 +426,13 @@ int* createSharedMemory() {
  *  Function to increment the clock
  *  Adjust the incrementation value in this function
  */
-double incrementClock(int& seconds, int& nanoseconds, int children) {
-    //No children left
-    if (children == 0)
+double incrementClock(int& seconds, int& nanoseconds, int users) {
+    //No users left
+    if (users == 0)
         return seconds + nanoseconds / 1e9;
 
     //Change incrementation value here!!
-    nanoseconds += 250 * 1e6 / children;
+    nanoseconds += 250 * 1e6 / users;
 
     //Normalize clock when nanoseconds reaches/exceeds 1,000,000,000
     if (nanoseconds >= 1e9) {
@@ -431,9 +445,9 @@ double incrementClock(int& seconds, int& nanoseconds, int children) {
 
 
 /*
- *  Function to check when a user process has terminated
+ *  Function to delete an entry in the process table
  */
-void updatePCB(long id, int& count) {
+void updateTable(long id, int& count) {
     int index = 0;
 
     //Find the index of the PID entry in the process table
@@ -447,6 +461,7 @@ void updatePCB(long id, int& count) {
     processTable[index].startNano = 0;
     processTable[index].endingTimeSecond = 0;
     processTable[index].endingTimeNano = 0;
+    processTable[index].messagesSent = 0;
 
     count--;
 }
@@ -476,7 +491,7 @@ void launchUser(double lifeTime, int seconds, int nanoseconds) {
         signal(SIGTERM, handler);
     }
 
-    fillPCB(userpid, seconds, nanoseconds, lifeSeconds, lifeNanoseconds);
+    fillTable(userpid, seconds, nanoseconds, lifeSeconds, lifeNanoseconds);
 }
 
 
