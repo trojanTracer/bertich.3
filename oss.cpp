@@ -12,6 +12,7 @@
 #include <sys/shm.h>
 #include <csignal>
 #include <sched.h>
+#include <sys/msg.h>
 using namespace std;
 
 
@@ -20,7 +21,7 @@ using namespace std;
  */
 void help();
 int* createSharedMemory();
-double incrementClock(int&, int&);
+double incrementClock(int&, int&, int);
 void checkIfUserHasTerminated(int&);
 void launchUser(double, int, int);
 void fillPCB(pid_t, int, int, int, int);
@@ -42,6 +43,16 @@ struct PCB {
 
 
 /*
+ * Define a message buffer for OSS
+ */
+#define PERMS 0644
+typedef struct msgbuffer {
+    long mtype;
+    int intData;
+} msgbuffer;
+
+
+/*
  *  Global Variables
  */
 PCB processTable[20];
@@ -50,6 +61,8 @@ int len; //Used along with the buffer
 static char buffer[512]; //The buffer used to write into =
 int* CLOCK = nullptr;
 int totalRunTimeSeconds, totalRunTimeNano;
+string filename;
+int msqid;
 
 
 int main(int argc, char* argv[]) {
@@ -75,7 +88,7 @@ int main(int argc, char* argv[]) {
         cout << "Running oss with default arguments..." << endl << endl;
     }
 
-    while ((option = getopt(argc, argv, "hn:s:t:i:")) != -1) {
+    while ((option = getopt(argc, argv, "hn:s:t:i:f:")) != -1) {
         switch (option) {
         case 'h':
             help();
@@ -91,6 +104,9 @@ int main(int argc, char* argv[]) {
             break;
         case 'i':
             iter = stod(optarg);
+            break;
+        case 'f':
+            filename = optarg;
             break;
         default:
             cout << "Use option -h for assistance" << endl;
@@ -119,6 +135,10 @@ int main(int argc, char* argv[]) {
         //Interval has to be positive. Must not be more than 10 seconds
         iter = 0.2;
     }
+    if (filename.empty()) {
+        //No filename was provided
+        filename = "output.txt";
+    }
 
 
     /*
@@ -129,7 +149,8 @@ int main(int argc, char* argv[]) {
     cout << "-n " << proc << endl;
     cout << "-s " << simul << endl;
     cout << "-t " << lifeTime << endl;
-    cout << "-i " << iter << endl << endl;
+    cout << "-i " << iter << endl;
+    cout << "-f " << filename.c_str() << endl << endl;
 
 
     /*
@@ -139,6 +160,25 @@ int main(int argc, char* argv[]) {
     int* sec = &CLOCK[0];
     int* nano = &CLOCK[1];
     *sec = *nano = 0;
+
+
+    /*
+     * Set-up the message queue for OSS
+     */
+    key_t key;
+    system("touch msgq.txt");
+    // Get a key for our message queue
+    if ((key = ftok("msgq.txt", 1)) == -1) {
+        cout << "Parent:... Error in ftok" << endl;
+        exit(1);
+    }
+
+    // Create our message queue
+    if ((msqid = msgget(key, PERMS | IPC_CREAT)) == -1) {
+        cout << "Parent:... Error in msgget" << endl;
+        exit(1);
+    }
+    cout << "Message queue created" << endl;
 
 
     /*
@@ -158,7 +198,7 @@ int main(int argc, char* argv[]) {
 
     //Continue launching until simul is reached abiding by the specified interval period
     while (count < simul && total < proc) {
-        currentTime = incrementClock(*sec, *nano);
+        currentTime = incrementClock(*sec, *nano, count);
 
         if (currentTime >= nextLaunchTime) {
             launchUser(lifeTime, *sec, *nano);
@@ -178,7 +218,7 @@ int main(int argc, char* argv[]) {
     double printProcessTable = currentTime + 0.5;
 
     while (total < proc || count > 0) {
-        currentTime = incrementClock(*sec, *nano);
+        currentTime = incrementClock(*sec, *nano, count);
 
         //Output process table every half second of simulated time
         if (currentTime >= printProcessTable) {
@@ -229,6 +269,10 @@ int main(int argc, char* argv[]) {
     shmdt(CLOCK);
     CLOCK = nullptr;
     shmctl(shm_id, IPC_RMID, nullptr);
+    if (msgctl(msqid, IPC_RMID, NULL) == -1) {
+        cout << "msgctl to get rid of queue in parent failed" << endl;
+        exit(1);
+    }
     return 0;
 }
 
@@ -288,7 +332,8 @@ void help() {
     cout << "-s ##\t    -> Specify the number of processes that can be running simultaneously" << endl;
     cout << "-t ##.##    -> Specify how long (in seconds) each user process run for" << endl;
     cout << "-i ##.##    -> Specify the minimum interval between user launches" << endl;
-    cout << "EXAMPLE USE CASE: \t ./oss -n 5 -s 2 -t 2.5 -i 0.4" << endl;
+    cout << "-f   \t    -> Specify the file name to send OSS output" << endl;
+    cout << "EXAMPLE USE CASE: \t ./oss -n 5 -s 2 -t 2.5 -i 0.4 -f output.txt" << endl;
 }
 
 
@@ -324,9 +369,13 @@ int* createSharedMemory() {
  *  Function to increment the clock
  *  Adjust the incrementation value in this function
  */
-double incrementClock(int& seconds, int& nanoseconds) {
+double incrementClock(int& seconds, int& nanoseconds, int children) {
+    //No children left
+    if (children == 0)
+        return seconds + nanoseconds / 1e9;
+
     //Change incrementation value here!!
-    nanoseconds += 10000;
+    nanoseconds += 250 * 1e6 / children;
 
     //Normalize clock when nanoseconds reaches/exceeds 1,000,000,000
     if (nanoseconds >= 1e9) {
@@ -384,7 +433,7 @@ void launchUser(double lifeTime, int seconds, int nanoseconds) {
         sched_yield();
     } else {
         cout << stderr << "\tExec failed, terminating..." << endl;
-        exit(1);
+        signal(SIGTERM, handler);
     }
 
     fillPCB(userpid, seconds, nanoseconds, lifeSeconds, lifeNanoseconds);
@@ -406,6 +455,10 @@ void handler(int sig) {
     shmdt(CLOCK);
     CLOCK = nullptr;
     shmctl(shm_id, IPC_RMID, nullptr);
+
+    //Get rid of message queue
+    if (msgctl(msqid, IPC_RMID, NULL) == -1)
+        cout << "msgctl to get rid of queue in parent failed" << endl;
 
     exit(1);
 }
