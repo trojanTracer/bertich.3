@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include <sys/shm.h>
 #include <cstdio>
+#include <sys/msg.h>
 using namespace std;
 
 
@@ -20,6 +21,16 @@ int* attachSharedMemory();
 
 
 /*
+ * Define a message buffer for user
+ */
+#define PERMS 0644
+typedef struct msgbuffer {
+    long mtype;
+    int intData;
+} msgbuffer;
+
+
+/*
  * Global variables
  */
 static char buffer[512];
@@ -27,11 +38,29 @@ int len;
 
 
 int main(int argc, char* argv[]) {
+    msgbuffer buf;
+    buf.mtype = 1;
+    int msqid = 0;
+    key_t key;
+
     //Immediately return if not called with 3 arguments
     if (argc != 3) {
         cout << "User process must be called using 3 arguments" << endl;
         exit(1);
     }
+
+    //Get a key for our message queue
+    if ((key = ftok("msgq.txt", 1)) == -1) {
+        cout << "Child:... Error in ftok" << endl;
+        exit(1);
+    }
+
+    //Create our message queue
+    if ((msqid = msgget(key, PERMS)) == -1) {
+        cout << "Child:... Error in msgget" << endl;
+        exit(1);
+    }
+    cout << "Child " << getpid() << " has access to the queue" << endl;
 
     //Parse the arguments passed to the user
     int seconds = stoi(argv[1]);
