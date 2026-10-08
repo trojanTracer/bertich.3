@@ -57,10 +57,10 @@ typedef struct msgbuffer {
 /*
  *  Global Variables
  */
-PCB processTable[20];
-int shm_id = -1;
-int len; //Used along with the buffer
-static char buffer[512]; //The buffer used to write into =
+PCB processTable[20];    //Creates an array of process tables
+int shm_id = -1;         //Shared memory id
+int len;                 //Used along with the buffer
+static char buffer[512]; //The buffer used to write into
 int* CLOCK = nullptr;
 int totalRunTimeSeconds, totalRunTimeNano;
 string filename;
@@ -241,7 +241,7 @@ int main(int argc, char* argv[]) {
             cout << "OSS failed to send message to user " << id << "!" << endl;
             signal(SIGTERM, handler);
         }
-        fprintf(outputFile, "OSS sent a message to user %d\n", id);
+        fprintf(outputFile, "OSS: sent a message to user %d at %d:%d\n", id, *sec, *nano);
         len = snprintf(buffer, sizeof(buffer),"OSS sent a message to user %d\n", id);
         write(STDOUT_FILENO, buffer, len);
         processTable[index].messagesSent++;
@@ -262,12 +262,12 @@ int main(int argc, char* argv[]) {
             cout << "OSS failed to receive message from user " << id << "!" << endl;
             signal(SIGTERM, handler);
         }
-        fprintf(outputFile, "OSS received a message from user %d\n", id);
+        fprintf(outputFile, "OSS: received a message to user %d at %d:%d\n", id, *sec, *nano);
         len = snprintf(buffer, sizeof(buffer),"OSS received a message from user %d\n", id);
         write(STDOUT_FILENO, buffer, len);
 
         if (rcvbuf.intData == 0) {
-            fprintf(outputFile, "User %d has decided to terminate\n", id);
+            fprintf(outputFile, "OSS: User %d is planning to terminate\n", id);
             wait(nullptr);
             updateTable(id, count);
         }
@@ -341,7 +341,7 @@ void printTable(int pid, int s, int ns) {
     for (int i = 0; i < 20; i++) {
         if (processTable[i].occupied) {
             len += snprintf(buffer + len, sizeof(buffer) - len,
-                            "%-8d %-10d %-8d %-12d  %-12d   %-18d   %-12d %8d\n",
+                            "%-8d %-10d %-8d %-12d  %-12d   %-18d   %-12d        %-8d\n",
                             i, processTable[i].occupied, processTable[i].pid, processTable[i].startSeconds,
                             processTable[i].startNano, processTable[i].endingTimeSecond,
                             processTable[i].endingTimeNano, processTable[i].messagesSent);
@@ -427,7 +427,7 @@ int* createSharedMemory() {
  *  Adjust the incrementation value in this function
  */
 double incrementClock(int& seconds, int& nanoseconds, int users) {
-    //No users left
+    //No users left... This prevents the division by zero
     if (users == 0)
         return seconds + nanoseconds / 1e9;
 
