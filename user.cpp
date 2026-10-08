@@ -46,7 +46,6 @@ int main(int argc, char* argv[]) {
     buf.mtype = getppid();
     int msqid = 0;
     key_t key;
-    srand(time(NULL));
 
     //Immediately return if not called with 3 arguments
     if (argc != 3) {
@@ -169,7 +168,7 @@ int main(int argc, char* argv[]) {
                    "User...\tPID: %d\tPPID: %d\n"
                    "SysClockSecs: %d\t SysClockNano: %03d,%03d,%03d\n"
                    "TermTimeSecs: %d\t TermTimeNano: %03d,%03d,%03d\n"
-                   "--Terminating after sending message back to OSS after %d received messages\n\n",
+                   "--Terminating after sending final message to OSS after %d received messages\n\n",
                    getpid(), getppid(), *sec, *nano / 1000000, *nano / 1000 % 1000, *nano % 1000,
                    terminationSecs, terminationNano / 1000000, terminationNano / 1000 % 1000, terminationNano % 1000,
                    messagesRcv);
@@ -226,14 +225,23 @@ int* attachSharedMemory() {
  * A function to randomly determine the ending time of a user
  */
 void determineEndingTime(int &s, int &ns) {
+    //Initialize random engine generator
+    std::random_device rd;
+    std::mt19937 gen(rd());
+
     //Get new random seconds
-    s = 1 + rand() % s;
+    std::uniform_real_distribution<> dis(1, s);
+    s = dis(gen);
 
     //Get new random nanoseconds
-    if (ns != 0)
-        ns = 1 + rand() % ns;
-    else
-        ns = 0 + rand() % 999999999;
+    if (ns != 0) {
+        std::uniform_real_distribution<> dis2(1, ns);
+        ns = dis2(gen);
+    } else {
+        std::uniform_real_distribution<> dis2(1, 999999999);
+        ns = dis2(gen);
+    }
+
 
     len = snprintf(buffer, sizeof(buffer),
                    "User %d is now ending at %d second(s) and %d nanoseconds\n\n", getpid(), s, ns);
